@@ -60,7 +60,10 @@ outfile = os.path.join(outdir, stem + '.png')
 # Load data
 # -------------------------
 print(f'Loading {infile}')
-ds = xr.open_dataset(infile)
+# Force cftime decoding so time handling is identical for all calendars
+# (noleap, proleptic_gregorian, standard).
+ds = xr.open_dataset(infile,
+                     decode_times=xr.coders.CFDatetimeCoder(use_cftime=True))
 da = ds[var]
 
 # Soil-layer variables (mrsol) have a depth axis; plot the deepest layer,
