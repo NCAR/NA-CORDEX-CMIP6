@@ -7,11 +7,15 @@
 # added alongside it. Statistics are taken across members of the already
 # smoothed (running-mean) series.
 #
+# Each file gets a scalar coordinate "ensemble" (int, value = number of
+# members, standard_name = realization) whose "members" attribute lists the
+# GCM_variant_RCM chains. Global history is not kept.
+#
 # With a single member the script writes DUMMY files for portal testing:
 #   mean = the member, min/max = member -/+ DUMMY_FRAC*|member|
 #
 # Usage:  bash make_ensemble_stats.sh      (edit the config block first)
-# Needs:  module load cdo nco
+# Needs:  module load cdo nco   (ncgen comes with the netcdf module)
 
 set -euo pipefail
 shopt -s nullglob
@@ -27,10 +31,11 @@ WINDOWS=(21yr 31yr)
 NJOBS=8                    # files processed at once; each needs roughly 2 GB RAM
 DUMMY_FRAC=0.20
 NCO_FMT="-4 -L1"           # netCDF4 + deflate 1 (uncompressed is ~1.3 GB per file)
-CDO_FMT="-f nc4 -z zip_1"
+CDO_FMT="--no_history -f nc4 -z zip_1"
 # ----------------------------------------
 
 FAILED=$OUTROOT/failed.txt
+PROVENANCE="Created by make_ensemble_stats.sh (NCAR/NA-CORDEX-CMIP6 postprocess) from per-member bias-adjusted index files; full processing history is kept in those files."
 
 # filename regex: groups 1=bc/source part, 2=window, 3/4=dates, 5=month/season suffix
 re() { echo "^${1}_NAM-12i_[^_]+_[^_]+_[^_]+_(.+)_day_badj_([0-9]+yr)_([0-9]{8})-([0-9]{8})(_[^.]+)?\.nc\$"; }
@@ -39,6 +44,26 @@ re() { echo "^${1}_NAM-12i_[^_]+_[^_]+_[^_]+_(.+)_day_badj_([0-9]+yr)_([0-9]{8})
 gattr() { ncdump -h "$1" | sed -n "s/^[[:space:]]*:$2 = \"\(.*\)\" ;\$/\1/p"; }
 vattr() { ncdump -h "$1" | sed -n "s/^[[:space:]]*$2:$3 = \"\(.*\)\" ;\$/\1/p"; }
 esc()   { printf '%s' "${1//,/\\,}"; }    # ncatted treats bare commas as delimiters
+
+# tiny netCDF4 file holding only the scalar "ensemble" coordinate
+#   $1 output file, $2 N, $3 members (space separated), $4 institutions (space separated)
+make_ens_file() {
+  local x ms="" is=""
+  for x in $3; do ms+="\"$x\", "; done
+  for x in $4; do is+="\"$x\", "; done
+  ncgen -k nc4 -o "$1" <<EOF
+netcdf ens {
+variables:
+  int ensemble ;
+    ensemble:standard_name = "realization" ;
+    ensemble:long_name = "number of ensemble members" ;
+    string ensemble:members = ${ms%, } ;
+    string ensemble:driving_institution = ${is%, } ;
+data:
+  ensemble = $2 ;
+}
+EOF
+}
 
 # file in $1 with matching window and suffix; fails unless exactly one
 find_match() {
@@ -77,7 +102,7 @@ process_one() {
 
   if (( ${#files[@]} == 1 )); then
     # DUMMY: synthetic spread, fill values left untouched
-    ncap2 -O $NCO_FMT -s "${v}_min=${v}; ${v}_max=${v};
+    ncap2 -O -h $NCO_FMT -s "${v}_min=${v}; ${v}_max=${v};
       where(${v} < 1.e19f) ${v}_min=${v}-${DUMMY_FRAC}f*abs(${v});
       where(${v} < 1.e19f) ${v}_max=${v}+${DUMMY_FRAC}f*abs(${v});" \
       "$f0" "$TMPD/out.nc"
@@ -89,42 +114,50 @@ process_one() {
     ncrename -h -v "${v},${v}_min" "$TMPD/min.nc"
     ncrename -h -v "${v},${v}_max" "$TMPD/max.nc"
     mv "$TMPD/mean.nc" "$TMPD/out.nc"
-    ncks -A -h -v "${v}_min" "$TMPD/min.nc" "$TMPD/out.nc"
-    ncks -A -h -v "${v}_max" "$TMPD/max.nc" "$TMPD/out.nc"
+    ncks -A -h --no_tmp_fl -v "${v}_min" "$TMPD/min.nc" "$TMPD/out.nc"
+    ncks -A -h --no_tmp_fl -v "${v}_max" "$TMPD/max.nc" "$TMPD/out.nc"
   fi
 
-  # metadata
-  local srcs="" insts="" lbls="" ln cm wn=${win%yr} extra=()
+  # ensemble coordinate: one GCM_variant_RCM entry per member
+  local mem="" insts="" ln cm wn=${win%yr} extra=()
   for f in "${files[@]}"; do
-    srcs+="$(gattr "$f" driving_source_id) "
+    mem+="$(gattr "$f" driving_source_id)_$(gattr "$f" driving_variant_label)_$(gattr "$f" source_id) "
     insts+="$(gattr "$f" driving_institution_id) "
-    lbls+="$(gattr "$f" driving_variant_label) "
   done
+  make_ens_file "$TMPD/ens.nc" "${#files[@]}" "$mem" "$insts"
+  ncks -A -h --no_tmp_fl "$TMPD/ens.nc" "$TMPD/out.nc"
+
   ln=$(esc "$(vattr "$f0" "$v" long_name)")
   cm="$(vattr "$f0" "$v" cell_methods) time: mean (interval: ${wn} years)"
 
   [[ $freq == mon  ]] && extra+=(-a "month,global,o,c,${sfx#_}")
   [[ $freq == seas ]] && extra+=(-a "season,global,o,c,${sfx#_}")
-  (( ${#files[@]} == 1 )) && extra+=(-a "comment,global,o,c,DUMMY FILE FOR PORTAL TESTING. Only one member ($(esc "${srcs% }")). ${v}_min and ${v}_max are ${v} -/+ ${DUMMY_FRAC} x |${v}| and are NOT a real ensemble spread.")
+  (( ${#files[@]} == 1 )) && extra+=(-a "comment,global,o,c,DUMMY FILE FOR PORTAL TESTING. Only one member ($(esc "${mem% }")). ${v}_min and ${v}_max are ${v} -/+ ${DUMMY_FRAC} x |${v}| and are NOT a real ensemble spread.")
 
-  ncatted -O \
-    -a "cell_methods,$v,o,c,$cm realization: mean" \
+  ncatted -O -h \
+    -a "cell_methods,$v,o,c,$cm ensemble: mean (comment: see ensemble @ members)" \
+    -a "coordinates,$v,o,c,ensemble" \
     -a "ancillary_variables,$v,o,c,${v}_min ${v}_max" \
     -a "long_name,${v}_min,o,c,$ln (ensemble minimum)" \
-    -a "cell_methods,${v}_min,o,c,$cm realization: minimum" \
+    -a "cell_methods,${v}_min,o,c,$cm ensemble: minimum (comment: see ensemble @ members)" \
+    -a "coordinates,${v}_min,o,c,ensemble" \
     -a "long_name,${v}_max,o,c,$ln (ensemble maximum)" \
-    -a "cell_methods,${v}_max,o,c,$cm realization: maximum" \
+    -a "cell_methods,${v}_max,o,c,$cm ensemble: maximum (comment: see ensemble @ members)" \
+    -a "coordinates,${v}_max,o,c,ensemble" \
     -a "variable_id,global,o,c,$v" \
     -a "driving_experiment_id,global,o,c,historical ssp${SCN}" \
     -a "driving_experiment,global,o,c,historical (1953-2014) followed by ssp${SCN} (2015-2099)" \
-    -a "driving_source_id,global,o,c,${srcs% }" \
-    -a "driving_institution_id,global,o,c,${insts% }" \
-    -a "driving_variant_label,global,o,c,${lbls% }" \
-    -a "ensemble_size,global,o,i,${#files[@]}" \
     -a "ensemble_statistics,global,o,c,mean / minimum / maximum across members of ${wn}-year running means" \
     -a "product,global,o,c,ensemble-statistics" \
     -a "title,global,o,c,Ensemble statistics of bias-adjusted WRF downscaling (historical + ssp${SCN}) for CORDEX-CMIP6 NAM-12i" \
     -a "creation_date,global,o,c,$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    -a "provenance,global,o,c,$PROVENANCE" \
+    -a "driving_source_id,global,d,," \
+    -a "driving_institution_id,global,d,," \
+    -a "driving_variant_label,global,d,," \
+    -a "ensemble_size,global,d,," \
+    -a "history,global,d,," \
+    -a "history_of_appended_files,global,d,," \
     ${extra[@]+"${extra[@]}"} \
     "$TMPD/out.nc"
 
