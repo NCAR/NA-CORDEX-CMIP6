@@ -12,3 +12,6 @@ mpi-370	MPI-ESM1-2-HR/ssp370	MPI-ESM1-2-HR	ssp370	DKRZ	r1i1p1f1	proleptic_gregor
 nor-hist	NorESM2-MM/hist	NorESM2-MM	historical	NCC	r1i1p1f1	noleap	1953	2014
 nor-245	NorESM2-MM/ssp245	NorESM2-MM	ssp245	NCC	r1i1p1f1	noleap	2015	2099
 nor-370	NorESM2-MM/ssp370	NorESM2-MM	ssp370	NCC	r1i1p1f1	noleap	2015	2099
+acc-hist	ACCESS-ESM1-5/hist	ACCESS-ESM1-5	historical	CSIRO	r6i1p1f1	proleptic_gregorian	1953	2014
+acc-245	ACCESS-ESM1-5/ssp245	ACCESS-ESM1-5	ssp245	CSIRO	r6i1p1f1	proleptic_gregorian	2015	2099
+acc-370	ACCESS-ESM1-5/ssp370	ACCESS-ESM1-5	ssp370	CSIRO	r6i1p1f1	proleptic_gregorian	2015	2099
